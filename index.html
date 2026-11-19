@@ -2,16 +2,128 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <style>
-      @import "./src/style.css";
-    </style>
-    <title>JSDev</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>@import "./src/style.css";</style>
+    <title>Bill Selection</title>
   </head>
   <body>
-    <h1>Alright. You're set.</h1>
-      <h2 class="tintedBlackLeft">Now build something amazing!</h2>
-      <p>JS in FM is amazing</p>
-    <button type="button">Click Me!</button>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <strong>LegisACT</strong>
+          <span>Bill selection</span>
+        </div>
+        <label class="state-picker">
+          <span>State</span>
+          <select id="stateSelect">
+            <option value="">Choose a state</option>
+            <option value="AL">Alabama</option>
+            <option value="CA">California</option>
+            <option value="IL">Illinois</option>
+            <option value="IA">Iowa</option>
+            <option value="ME">Maine</option>
+            <option value="MD">Maryland</option>
+            <option value="NH">New Hampshire</option>
+            <option value="NC">North Carolina</option>
+            <option value="OH">Ohio</option>
+            <option value="PA">Pennsylvania</option>
+            <option value="WV">West Virginia</option>
+          </select>
+        </label>
+        <span id="billCount" class="bill-count"></span>
+        <button id="btnRefresh" class="btn btn-on-dark" type="button">Refresh</button>
+      </header>
+
+      <section class="filters" aria-label="Filters">
+        <div class="filter-row">
+          <input id="searchInput" class="input search" type="search" placeholder="Search bill number, title, or summary" aria-label="Search bills" />
+          <label class="field">
+            <span>Category</span>
+            <select id="filterCategory" class="input"><option value="">All categories</option></select>
+          </label>
+          <label class="field">
+            <span>Recommendation</span>
+            <select id="filterRecommendation" class="input"><option value="">All recommendations</option></select>
+          </label>
+          <button id="btnMoreFilters" class="btn btn-quiet more-toggle" type="button" aria-expanded="false" aria-controls="moreFilters">More filters</button>
+        </div>
+
+        <div id="moreFilters" class="more-filters" hidden>
+          <fieldset class="field status-field">
+            <legend>Bill status</legend>
+            <div id="billStatusChips" class="chips"></div>
+          </fieldset>
+          <div class="date-pair">
+            <label class="field"><span>Status date from</span><input id="statusDateFrom" class="input" type="date" /></label>
+            <label class="field"><span>to</span><input id="statusDateTo" class="input" type="date" /></label>
+          </div>
+          <div class="date-pair">
+            <label class="field"><span>Introduced from</span><input id="introDateFrom" class="input" type="date" /></label>
+            <label class="field"><span>to</span><input id="introDateTo" class="input" type="date" /></label>
+          </div>
+          <div class="field score-field">
+            <span>Follow score <b id="followLabel">0–100</b></span>
+            <div class="dual-range">
+              <div class="dual-range-track"><div id="followFill" class="dual-range-fill"></div></div>
+              <input id="followMin" type="range" min="0" max="100" value="0" aria-label="Minimum follow score" />
+              <input id="followMax" type="range" min="0" max="100" value="100" aria-label="Maximum follow score" />
+            </div>
+          </div>
+          <button id="clearFilters" class="btn btn-quiet" type="button">Clear filters</button>
+        </div>
+
+        <div class="tabs-row">
+        <div class="tabs" role="tablist" aria-label="Review status">
+          <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="review">Needs review <span id="countReview">0</span></button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="following">Following <span id="countFollowing">0</span></button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="ignored">Ignored <span id="countIgnored">0</span></button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="all">All bills <span id="countAll">0</span></button>
+        </div>
+        <div class="view-switch" role="group" aria-label="View">
+          <button class="view-btn is-active" type="button" data-view="split" aria-pressed="true">List and detail</button>
+          <button class="view-btn" type="button" data-view="review" aria-pressed="false">Quick review</button>
+        </div>
+        </div>
+      </section>
+
+      <main id="mainSplit" class="split">
+        <section class="list-pane" aria-label="Bills">
+          <div class="list-head">
+            <span id="listCount">0 bills</span>
+            <div class="sort">
+              <label for="sortSelect">Sort</label>
+              <select id="sortSelect" class="input input-small">
+                <option value="status_date">Latest activity</option>
+                <option value="intro_date">Date introduced</option>
+                <option value="follow_score">Follow score</option>
+                <option value="number">Bill number</option>
+                <option value="recommendation">Recommendation</option>
+                <option value="issue_category">Category (grouped)</option>
+                <option value="status">Bill status</option>
+              </select>
+              <button id="sortDir" class="btn btn-quiet btn-small" type="button" aria-label="Sort descending">↓</button>
+            </div>
+          </div>
+          <div id="listScroll" class="list-scroll">
+            <div id="listSpacer" class="list-spacer"></div>
+            <div id="listEmpty" class="empty" hidden></div>
+          </div>
+        </section>
+        <section id="detail" class="detail-pane" aria-label="Selected bill" aria-live="polite"></section>
+      </main>
+
+      <div id="explainModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="explainTitle" hidden>
+        <div class="modal-card">
+          <header class="modal-head">
+            <h2 id="explainTitle"></h2>
+            <button id="explainClose" class="btn btn-quiet btn-small" type="button">Close</button>
+          </header>
+          <div id="explainBody" class="modal-body"></div>
+        </div>
+      </div>
+
+      <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+    </div>
 
     <script type="module">
       import "./src/index.js";
