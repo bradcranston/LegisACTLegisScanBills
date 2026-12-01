@@ -7,10 +7,22 @@ const OVERSCAN = 5;
 const ACTION_TIMEOUT_MS = 180000;
 const EXPLAIN_TIMEOUT_MS = 180000;
 const STATE_STORAGE_KEY = 'legisact.billSelection.state';
-const VIEW_STORAGE_KEY = 'legisact.billSelection.view';
+
+const BULK_TIMEOUT_MS = 600000;
 
 const STANCES = ['Support', 'Watch', 'Oppose'];
-const NEW_STATUS = { Following: 'Following', Unfollow: 'New', Ignore: 'Ignore', Restore: 'New' };
+// The statusImport value each action saves (script "Manage: LegisScan Pull New Bills" writes the same values).
+const NEW_STATUS = { Following: 'Following', Unfollow: 'Disconnected', Ignore: 'Ignore', Restore: 'New', Inactive: 'Inactive' };
+const TABS = ['all', 'following', 'connected', 'disconnected', 'ignored', 'review', 'inactive'];
+const TAB_COUNT_IDS = {
+  following: 'countFollowing',
+  review: 'countReview',
+  connected: 'countConnected',
+  disconnected: 'countDisconnected',
+  ignored: 'countIgnored',
+  all: 'countAll',
+  inactive: 'countInactive',
+};
 const DEFAULT_DIR = {
   status_date: 'desc',
   intro_date: 'desc',
@@ -34,9 +46,12 @@ let sortKey = 'status_date';
 let sortDir = 'desc';
 let currentState = '';
 let status = 'idle'; // idle | loading | ready | error
-let viewMode = 'split'; // split | review
-let reviewedCount = 0; // decisions saved since this state was loaded
+// Monitored Bills (BillMonitor) membership: bill_id → true when connected to LegiScan, false when disconnected.
+// null when FileMaker did not send it, and then statusImport alone decides the group.
+let monitor = null;
 const pending = new Map(); // bill_id → { mode, timer }
+let bulk = null; // the bulk action in progress: { mode, ids, timer }
+let bulkConfirm = ''; // the bulk action waiting for Yes/Cancel: '' or a key of BULK
 const explanations = new Map(); // bill_id → explanation HTML already fetched
 const explainRequests = new Map(); // bill_id → timeout timer
 let explainBillId = ''; // the bill the popup is showing, if it is open
@@ -88,11 +103,27 @@ function formatDate(iso) {
   return `${MONTHS[parseInt(m[2], 10) - 1]} ${parseInt(m[3], 10)}, ${m[1]}`;
 }
 
+/**
+ * The group a bill belongs to. Inactive wins over everything. Otherwise a bill
+ * on Monitored Bills is Connected or Disconnected by its LegiScan flag there.
+ */
 function tabOf(bill) {
   const s = String(bill.statusImport ?? '').toLowerCase();
-  if (s === 'following' || s === 'imported') return 'following';
+  if (s === 'inactive') return 'inactive';
+  if (monitor && monitor.has(bill.bill_id)) {
+    if (monitor.get(bill.bill_id)) return 'connected';
+    // A disconnected bill on Monitored Bills can be ignored; it stays on Monitored Bills.
+    return s === 'ignore' ? 'ignored' : 'disconnected';
+  }
+  if (s === 'following' || s === 'imported') return 'connected';
+  if (s === 'disconnected') return monitor ? 'review' : 'disconnected';
   if (s === 'ignore') return 'ignored';
   return 'review';
+}
+
+function onMonitoredBills(bill) {
+  const tab = tabOf(bill);
+  return tab === 'connected' || tab === 'disconnected';
 }
 
 function recommendationOf(bill) {
@@ -205,14 +236,18 @@ function applyFilters({ keepScroll = false } = {}) {
   const previousIndex = selectedId ? visibleBills.findIndex((b) => b.bill_id === selectedId) : -1;
   const base = allBills.filter(matchesFilters);
 
-  const counts = { review: 0, following: 0, ignored: 0, all: base.length };
-  base.forEach((b) => { counts[tabOf(b)] += 1; });
-  $('countReview').textContent = counts.review.toLocaleString();
-  $('countFollowing').textContent = counts.following.toLocaleString();
-  $('countIgnored').textContent = counts.ignored.toLocaleString();
-  $('countAll').textContent = counts.all.toLocaleString();
+  const counts = Object.fromEntries(TABS.map((t) => [t, 0]));
+  base.forEach((b) => {
+    const tab = tabOf(b);
+    counts[tab] += 1;
+    if (tab !== 'inactive') counts.all += 1; // Inactive bills appear in no other group
+    if (tab === 'connected' || tab === 'disconnected') counts.following += 1; // Following = Connected + Disconnected
+  });
+  TABS.forEach((t) => { $(TAB_COUNT_IDS[t]).textContent = counts[t].toLocaleString(); });
 
-  visibleBills = activeTab === 'all' ? base : base.filter((b) => tabOf(b) === activeTab);
+  if (activeTab === 'all') visibleBills = base.filter((b) => tabOf(b) !== 'inactive');
+  else if (activeTab === 'following') visibleBills = base.filter(onMonitoredBills);
+  else visibleBills = base.filter((b) => tabOf(b) === activeTab);
   visibleBills.sort(compareBills);
   buildItems();
 
@@ -222,6 +257,7 @@ function applyFilters({ keepScroll = false } = {}) {
   }
 
   $('listCount').textContent = plural(visibleBills.length, 'bill');
+  updateBulkControls();
   $('billCount').textContent = allBills.length ? `${allBills.length.toLocaleString()} bills loaded` : '';
   updateMoreFiltersState();
 
@@ -273,8 +309,10 @@ function recBadge(bill) {
 function statusBadge(bill) {
   if (pending.has(bill.bill_id)) return '<span class="badge badge-saving">Saving…</span>';
   const tab = tabOf(bill);
-  if (tab === 'following') return `<span class="badge badge-following">${escHtml(clean(bill.statusImport) || 'Following')}</span>`;
+  if (tab === 'connected') return '<span class="badge badge-connected">Connected</span>';
+  if (tab === 'disconnected') return '<span class="badge badge-disconnected">Disconnected</span>';
   if (tab === 'ignored') return '<span class="badge">Ignored</span>';
+  if (tab === 'inactive') return '<span class="badge">Inactive</span>';
   return '<span class="badge">Needs review</span>';
 }
 
@@ -283,13 +321,17 @@ function rowHtml(item, top) {
     return `<div class="group" style="top:${top}px;height:${item.height}px">${escHtml(item.group)}</div>`;
   }
   const bill = item.bill;
-  const showStatus = activeTab === 'all' || pending.has(bill.bill_id);
+  const showStatus = activeTab === 'all' || activeTab === 'following' || pending.has(bill.bill_id);
+  const showGoto = onMonitoredBills(bill) && !pending.has(bill.bill_id);
   const score = isErrorValue(bill.follow_score) ? '' : `Score ${parseScore(bill.follow_score)}`;
   const meta = [clean(bill.issue_category), clean(bill.status), formatDate(bill.status_date)].filter(Boolean).join(' · ');
-  return `<button type="button" class="row${bill.bill_id === selectedId ? ' is-selected' : ''}" data-id="${escHtml(bill.bill_id)}" aria-current="${bill.bill_id === selectedId}" style="top:${top}px;height:${item.height}px">
+  const goto = showGoto
+    ? `<span class="row-goto" data-goto="${escHtml(bill.bill_id)}" title="Open this bill on the Monitored Bills layout">Go to Record</span>`
+    : '';
+  return `<button type="button" class="row${bill.bill_id === selectedId ? ' is-selected' : ''}${showGoto ? ' has-goto' : ''}" data-id="${escHtml(bill.bill_id)}" aria-current="${bill.bill_id === selectedId}" style="top:${top}px;height:${item.height}px">
     <span class="row-top"><span class="row-num">${escHtml(clean(bill.number))}</span>${recBadge(bill)}${showStatus ? statusBadge(bill) : ''}<span class="row-score">${score}</span></span>
     <span class="row-summary">${escHtml(clean(bill.summary) || clean(bill.title))}</span>
-    <span class="row-meta">${escHtml(meta)}</span>
+    <span class="row-meta">${escHtml(meta)}</span>${goto}
   </button>`;
 }
 
@@ -356,13 +398,36 @@ function decisionHtml(bill) {
     return `<div class="decision"><p class="section-label">Your tracking decision</p><p class="decision-note">Saving your decision on ${escHtml(billLabel(bill))}…</p></div>`;
   }
 
-  const tab = tabOf(bill);
-  if (tab === 'following') {
+  // Following is a read-only view of Monitored Bills: change a bill's status from its own tab.
+  if (activeTab === 'following') {
     return `<div class="decision">
       <p class="section-label">Your tracking decision</p>
-      <div class="decision-buttons"><button type="button" class="btn btn-quiet" data-action="Unfollow">Unfollow bill</button></div>
       ${EXPLAIN_BUTTON}
-      <p class="decision-note">You are following this bill. Unfollowing returns it to Needs review.</p>
+      <p class="decision-note">${escHtml(`This bill is on Monitored Bills and ${tabOf(bill) === 'connected' ? 'connected to' : 'disconnected from'} LegiScan. Following only lists bills; use the Connected or Disconnected tab to change it. A bill leaves Following only when its Monitored Bills record is deleted.`)}</p>
+    </div>`;
+  }
+
+  const tab = tabOf(bill);
+  const inactiveButton = '<button type="button" class="btn btn-quiet" data-action="Inactive">Move to Inactive</button>';
+
+  if (tab === 'inactive') {
+    const where = monitor && monitor.has(bill.bill_id)
+      ? 'This bill is still on Monitored Bills, so moving it out of Inactive puts it in Disconnected.'
+      : 'Moving it to Needs review lets you connect or ignore it again.';
+    return `<div class="decision">
+      <p class="section-label">Your tracking decision</p>
+      <div class="decision-buttons"><button type="button" class="btn btn-quiet" data-action="Restore">Move to Needs review</button></div>
+      ${EXPLAIN_BUTTON}
+      <p class="decision-note">${escHtml(`This bill is inactive and appears in no other group. ${where}`)}</p>
+    </div>`;
+  }
+
+  if (tab === 'connected') {
+    return `<div class="decision">
+      <p class="section-label">Your tracking decision</p>
+      <div class="decision-buttons"><button type="button" class="btn btn-quiet" data-action="Unfollow">Disconnect bill</button><span class="decision-gap"></span>${inactiveButton}</div>
+      ${EXPLAIN_BUTTON}
+      <p class="decision-note">This bill is connected to LegiScan. Disconnecting keeps it on Monitored Bills and moves it to Disconnected. Moving it to Inactive also disconnects it.</p>
     </div>`;
   }
 
@@ -371,27 +436,23 @@ function decisionHtml(bill) {
     const cls = stance === rec ? 'btn btn-primary' : 'btn btn-quiet';
     return `<button type="button" class="${cls}" data-action="Following" data-stance="${stance}">${stance}</button>`;
   }).join('');
-  const secondary = tab === 'ignored'
-    ? '<button type="button" class="btn btn-quiet decision-secondary" data-action="Restore">Move to Needs review</button>'
-    : '<button type="button" class="btn btn-quiet decision-secondary" data-action="Ignore">Ignore bill</button>';
-  const note = rec
-    ? `Choosing a stance follows the bill. The recommended stance, ${rec}, is highlighted.`
-    : 'Choosing a stance follows the bill. This bill has no recommended stance.';
+  let secondary = '';
+  const monitoredIgnored = tab === 'ignored' && monitor && monitor.has(bill.bill_id);
+  if (tab === 'ignored') secondary = `<button type="button" class="btn btn-quiet" data-action="Restore">${monitoredIgnored ? 'Move to Disconnected' : 'Move to Needs review'}</button>`;
+  if (tab === 'review') secondary = '<button type="button" class="btn btn-quiet" data-action="Ignore">Ignore bill</button>';
+  const verb = tab === 'disconnected' ? 'reconnects' : 'connects';
+  const recNote = rec
+    ? `The recommended stance, ${rec}, is highlighted.`
+    : 'This bill has no recommended stance.';
+  let note = `Choosing a stance ${verb} the bill to LegiScan. ${recNote}`;
+  if (tab === 'disconnected') note = `This bill is on Monitored Bills but disconnected from LegiScan, so it no longer updates. Choosing a stance ${verb} it. ${recNote}`;
+  if (monitoredIgnored) note = `This bill is on Monitored Bills, disconnected from LegiScan, and ignored. Choosing a stance reconnects it. ${recNote}`;
 
   return `<div class="decision">
-    <p class="section-label">Follow this bill as</p>
-    <div class="decision-buttons">${stanceButtons}${secondary}</div>
+    <p class="section-label">${tab === 'disconnected' ? 'Reconnect this bill as' : 'Connect this bill as'}</p>
+    <div class="decision-buttons">${stanceButtons}<span class="decision-gap"></span>${secondary}${inactiveButton}</div>
     ${EXPLAIN_BUTTON}
     <p class="decision-note">${escHtml(note)}</p>
-  </div>`;
-}
-
-function reviewBarHtml(bill) {
-  const index = visibleBills.indexOf(bill);
-  return `<div class="review-bar">
-    <span class="review-progress">Bill ${(index + 1).toLocaleString()} of ${visibleBills.length.toLocaleString()} · ${plural(reviewedCount, 'decision')} saved</span>
-    <button type="button" class="btn btn-quiet btn-small" data-nav="-1"${index === 0 ? ' disabled' : ''}>Previous</button>
-    <button type="button" class="btn btn-quiet btn-small" data-nav="1"${index === visibleBills.length - 1 ? ' disabled' : ''}>Skip</button>
   </div>`;
 }
 
@@ -403,7 +464,7 @@ function renderDetail() {
   const pane = $('detail');
   const bill = visibleBills.find((b) => b.bill_id === selectedId);
   if (!bill) {
-    const message = viewMode === 'review' ? `${emptyMessage()}${reviewedCount ? ` ${plural(reviewedCount, 'decision')} saved.` : ''}` : (allBills.length ? 'Select a bill to review it.' : '');
+    const message = allBills.length ? 'Select a bill to review it.' : '';
     pane.innerHTML = `<div class="empty">${escHtml(message)}</div>`;
     return;
   }
@@ -415,7 +476,6 @@ function renderDetail() {
   const kicker = [currentState, clean(bill.number)].filter(Boolean).join(' · ');
 
   pane.innerHTML = `
-    ${viewMode === 'review' ? reviewBarHtml(bill) : ''}
     <div class="detail-kicker"><span>${escHtml(kicker)}</span>${statusBadge(bill)}</div>
     <h1 class="detail-title">${escHtml(summary || title || 'No summary available')}</h1>
     <div class="detail-section">${recBadge(bill)}</div>
@@ -438,11 +498,23 @@ function renderDetail() {
 // ─── Bill actions ────────────────────────────────────────────────────────────
 
 const DONE_MESSAGE = {
-  Following: (label, stance) => `${label} followed as ${stance}.`,
-  Unfollow: (label) => `${label} unfollowed and returned to Needs review.`,
+  Following: (label, stance) => `${label} connected as ${stance}.`,
+  Unfollow: (label) => `${label} disconnected and moved to Disconnected.`,
   Ignore: (label) => `${label} ignored.`,
-  Restore: (label) => `${label} moved to Needs review.`,
+  Restore: (label, stance, bill) => (bill && tabOf(bill) === 'disconnected'
+    ? `${label} is on Monitored Bills, so it moved to Disconnected.`
+    : `${label} moved to Needs review.`),
+  Inactive: (label) => `${label} moved to Inactive.`,
 };
+
+/** Updates what this screen knows about a bill after FileMaker saved an action. */
+function applySavedAction(bill, mode, { disconnected = true } = {}) {
+  if (NEW_STATUS[mode]) bill.statusImport = NEW_STATUS[mode];
+  if (!monitor) return;
+  if (mode === 'Following') monitor.set(bill.bill_id, true);
+  if (mode === 'Unfollow') monitor.set(bill.bill_id, false);
+  if (mode === 'Inactive' && disconnected && monitor.has(bill.bill_id)) monitor.set(bill.bill_id, false);
+}
 
 function clearPending(id) {
   const entry = pending.get(id);
@@ -452,7 +524,7 @@ function clearPending(id) {
 }
 
 function startAction(bill, mode, stance) {
-  if (pending.has(bill.bill_id)) return;
+  if (pending.has(bill.bill_id) || bulk || activeTab === 'following') return; // Following is read-only
 
   if (!inFileMaker() && !isDev()) {
     toast('This action only works inside FileMaker.', true);
@@ -468,7 +540,7 @@ function startAction(bill, mode, stance) {
   pending.set(bill.bill_id, { mode, stance, timer });
 
   // Move to the next bill right away when this one is about to leave the tab.
-  if ((activeTab !== 'all' || viewMode === 'review') && visibleBills.length > 1) {
+  if ((activeTab !== 'all' || mode === 'Inactive') && visibleBills.length > 1) {
     const index = visibleBills.findIndex((b) => b.bill_id === bill.bill_id);
     const next = visibleBills[index + 1] ?? visibleBills[index - 1];
     if (next) selectedId = next.bill_id;
@@ -512,13 +584,174 @@ window.billActionResult = function (data) {
   const label = bill ? billLabel(bill) : 'The bill';
 
   if (result.ok) {
-    if (bill && NEW_STATUS[result.mode]) bill.statusImport = NEW_STATUS[result.mode];
-    reviewedCount += 1;
+    const disconnectFailed = Array.isArray(result.disconnectFailed) && result.disconnectFailed.length > 0;
+    if (bill) applySavedAction(bill, result.mode, { disconnected: !disconnectFailed });
     const message = DONE_MESSAGE[result.mode];
-    if (message) toast(message(label, entry?.stance ?? ''));
+    if (message) toast(message(label, entry?.stance ?? '', bill));
+    if (disconnectFailed) toast(`LegiScan did not confirm the disconnect for ${label}. It is inactive here, but may still be monitored on LegiScan. Try again later.`, true);
   } else {
     const code = result.error ? ` (FileMaker error ${result.error})` : '';
     toast(`${label} was not updated${code}. Nothing changed on this screen.`, true);
+  }
+  applyFilters({ keepScroll: true });
+};
+
+// ─── Bulk actions: Ignore all, Move all to Disconnected / Ignored / Inactive ─
+
+const BULK = {
+  IgnoreAll: {
+    // Only bills that still need review can be ignored.
+    targets: () => visibleBills.filter((b) => tabOf(b) === 'review' && !pending.has(b.bill_id)),
+    shown: () => activeTab === 'review' || activeTab === 'all',
+    button: (n) => `Ignore all ${n.toLocaleString()}`,
+    question: (n) => `Ignore ${plural(n, 'bill')}?`,
+    yes: 'Ignore',
+    pendingMode: 'Ignore',
+    saved: 'Ignore',
+    done: (n) => `${plural(n, 'bill')} ignored.`,
+    none: 'No bills were ignored',
+  },
+  DisconnectAll: {
+    targets: () => visibleBills.filter((b) => tabOf(b) === 'connected' && !pending.has(b.bill_id)),
+    shown: () => activeTab === 'connected',
+    button: (n) => `Move all ${n.toLocaleString()} to Disconnected`,
+    question: (n) => `Disconnect ${plural(n, 'bill')} from LegiScan? They stay on Monitored Bills.`,
+    yes: 'Disconnect',
+    pendingMode: 'Unfollow',
+    saved: 'Unfollow',
+    done: (n) => `${plural(n, 'bill')} disconnected and moved to Disconnected.`,
+    none: 'No bills were disconnected',
+  },
+  IgnoreDisconnectedAll: {
+    targets: () => visibleBills.filter((b) => tabOf(b) === 'disconnected' && !pending.has(b.bill_id)),
+    shown: () => activeTab === 'disconnected',
+    button: (n) => `Move all ${n.toLocaleString()} to Ignored`,
+    question: (n) => `Move ${plural(n, 'bill')} to Ignored? They stay on Monitored Bills.`,
+    yes: 'Move to Ignored',
+    pendingMode: 'Ignore',
+    saved: 'Ignore',
+    done: (n) => `${plural(n, 'bill')} moved to Ignored.`,
+    none: 'No bills were moved to Ignored',
+  },
+  InactiveAll: {
+    targets: () => visibleBills.filter((b) => tabOf(b) !== 'inactive' && !pending.has(b.bill_id)),
+    shown: () => activeTab !== 'inactive' && activeTab !== 'following',
+    button: (n) => `Move all ${n.toLocaleString()} to Inactive`,
+    question: (n) => {
+      const connected = BULK.InactiveAll.targets().filter((b) => tabOf(b) === 'connected').length;
+      return `Move ${plural(n, 'bill')} to Inactive?${connected ? ` ${plural(connected, 'connected bill')} will be disconnected from LegiScan.` : ''}`;
+    },
+    yes: 'Move to Inactive',
+    pendingMode: 'Inactive',
+    saved: 'Inactive',
+    done: (n) => `${plural(n, 'bill')} moved to Inactive.`,
+    none: 'No bills were moved to Inactive',
+  },
+};
+
+function updateBulkControls() {
+  Object.entries(BULK).forEach(([mode, def]) => {
+    const btn = $(`btn${mode}`);
+    const n = def.targets().length;
+    btn.hidden = !def.shown() || !n || Boolean(bulk) || Boolean(bulkConfirm);
+    btn.textContent = def.button(n);
+  });
+  const confirm = $('bulkConfirm');
+  const def = BULK[bulkConfirm];
+  const n = def ? def.targets().length : 0;
+  if (!def || !n || !def.shown() || bulk) {
+    bulkConfirm = '';
+    confirm.hidden = true;
+    return;
+  }
+  confirm.hidden = false;
+  $('bulkConfirmText').textContent = def.question(n);
+  $('bulkYes').textContent = def.yes;
+}
+
+function askBulk(mode) {
+  if (!inFileMaker() && !isDev()) {
+    toast('This action only works inside FileMaker.', true);
+    return;
+  }
+  bulkConfirm = mode;
+  updateBulkControls();
+  $('bulkNo').focus();
+}
+
+function finishBulk() {
+  if (!bulk) return null;
+  const done = bulk;
+  clearTimeout(done.timer);
+  done.ids.forEach((id) => pending.delete(id));
+  bulk = null;
+  return done;
+}
+
+function runBulk() {
+  const mode = bulkConfirm;
+  const def = BULK[mode];
+  bulkConfirm = '';
+  if (!def) return;
+  const targets = def.targets();
+  if (!targets.length) {
+    updateBulkControls();
+    return;
+  }
+  const ids = targets.map((b) => b.bill_id);
+  const timer = setTimeout(() => {
+    finishBulk();
+    toast('No response from FileMaker. Refresh to check which bills changed.', true);
+    applyFilters({ keepScroll: true });
+  }, BULK_TIMEOUT_MS);
+  bulk = { mode, ids, timer };
+  ids.forEach((id) => pending.set(id, { mode: def.pendingMode, stance: '', timer }));
+  applyFilters({ keepScroll: true });
+
+  if (inFileMaker()) {
+    runScript({ mode, state: currentState, bill_ids: ids });
+  } else {
+    // Local preview only: nothing is saved anywhere.
+    setTimeout(() => window.billBulkResult({ mode, ok: true, bill_ids: ids, skipped: [], disconnectFailed: [] }), 400);
+  }
+}
+
+/**
+ * Called by FileMaker via "Perform JavaScript in Web Viewer" once a bulk action has finished.
+ * @param {string|Object} data - { mode, ok, error, bill_ids, skipped, failed, disconnectFailed }
+ */
+window.billBulkResult = function (data) {
+  let result = data;
+  if (typeof data === 'string') {
+    try {
+      result = JSON.parse(data);
+    } catch (e) {
+      result = { ok: false };
+    }
+  }
+  const done = finishBulk();
+  const mode = result.mode || done?.mode || 'IgnoreAll';
+  const def = BULK[mode] ?? BULK.IgnoreAll;
+  const asSet = (list) => new Set((Array.isArray(list) ? list : []).map(String));
+  const skipped = asSet(result.skipped);
+  const disconnectFailed = asSet(result.disconnectFailed);
+  let changed = 0;
+
+  if (result.ok) {
+    const ids = asSet(result.bill_ids);
+    allBills.forEach((bill) => {
+      if (!ids.has(bill.bill_id) || skipped.has(bill.bill_id)) return;
+      applySavedAction(bill, def.saved, { disconnected: !disconnectFailed.has(bill.bill_id) });
+      changed += 1;
+    });
+    if (result.failed) toast(`${def.done(changed)} ${plural(result.failed, 'bill')} could not be updated. Refresh to check them.`, true);
+    else toast(def.done(changed));
+    if (disconnectFailed.size) {
+      const where = mode === 'DisconnectAll' ? 'They are still connected here.' : 'They are inactive here, but may still be monitored on LegiScan.';
+      toast(`LegiScan did not confirm the disconnect for ${plural(disconnectFailed.size, 'bill')}. ${where}`, true);
+    }
+  } else {
+    toast(`${def.none}${result.error ? ` (FileMaker error ${result.error})` : ''}. Nothing changed on this screen.`, true);
   }
   applyFilters({ keepScroll: true });
 };
@@ -632,7 +865,6 @@ window.billExplanationResult = function (data) {
 
 function requestData(state) {
   status = 'loading';
-  reviewedCount = 0;
   allBills = [];
   visibleBills = [];
   applyFilters();
@@ -650,15 +882,41 @@ function requestData(state) {
 function loadDevData() {
   fetch('./data.json')
     .then((r) => r.json())
-    .then((data) => window.loadBills(data))
+    // Local preview: pretend the first bills marked Following are on Monitored Bills, every third one disconnected.
+    .then((data) => window.loadBills(data, data
+      .filter((b) => ['following', 'imported'].includes(String(b.statusImport).toLowerCase()))
+      .map((b, i) => `${b.bill_id},${i % 3 === 2 ? '' : '1'}`)
+      .join('|')))
     .catch((e) => console.warn('Dev: could not auto-load data.json:', e));
+}
+
+/**
+ * Reads the Monitored Bills list FileMaker sends: one "bill_id,legisScanActive"
+ * row per BillMonitor record, rows separated by | or new lines.
+ * Returns null when nothing was sent (an older FileMaker script).
+ */
+function parseMonitor(raw) {
+  if (raw === undefined || raw === null) return null;
+  const text = String(raw);
+  if (text.startsWith('?')) return null; // a FileMaker SQL error
+  const map = new Map();
+  text.split(/[|\r\n]+/).forEach((row) => {
+    const [id, flag = ''] = row.split(',');
+    const billId = (id ?? '').trim();
+    if (!billId) return;
+    const active = flag.trim() !== '' && flag.trim() !== '0';
+    map.set(billId, (map.get(billId) ?? false) || active);
+  });
+  return map;
 }
 
 /**
  * Called by FileMaker via "Perform JavaScript in Web Viewer".
  * @param {string|Array} data - JSON string or array of bill objects
+ * @param {string} [monitorRows] - Monitored Bills rows, see parseMonitor
  */
-window.loadBills = function (data) {
+window.loadBills = function (data, monitorRows) {
+  monitor = parseMonitor(monitorRows);
   let bills = data;
   if (typeof data === 'string') {
     try {
@@ -729,28 +987,13 @@ function clearAllFilters() {
 
 function setTab(tab) {
   activeTab = tab;
+  bulkConfirm = '';
   document.querySelectorAll('.tab').forEach((t) => {
     const active = t.dataset.tab === tab;
     t.classList.toggle('is-active', active);
     t.setAttribute('aria-selected', String(active));
   });
   applyFilters();
-}
-
-function setView(view) {
-  viewMode = view;
-  $('mainSplit').classList.toggle('is-review', view === 'review');
-  document.querySelectorAll('.view-btn').forEach((b) => {
-    const active = b.dataset.view === view;
-    b.classList.toggle('is-active', active);
-    b.setAttribute('aria-pressed', String(active));
-  });
-  try {
-    localStorage.setItem(VIEW_STORAGE_KEY, view);
-  } catch (e) { /* storage is optional here */ }
-  scrollSelectedIntoView();
-  renderList();
-  renderDetail();
 }
 
 function updateSortButton() {
@@ -858,6 +1101,12 @@ function setupEventListeners() {
     else if (isDev()) loadDevData();
   });
 
+  // Opens the Monitored Bills window, or brings it forward if it is already open.
+  $('btnMonitoredBills').addEventListener('click', () => {
+    if (inFileMaker()) runScript({ mode: 'openMonitoredBills' });
+    else toast('Monitored Bills only opens inside FileMaker.', true);
+  });
+
   // The list redraws as it scrolls.
   let scrollFrame = 0;
   $('listScroll').addEventListener('scroll', () => {
@@ -870,20 +1119,27 @@ function setupEventListeners() {
   window.addEventListener('resize', () => renderList());
 
   $('listSpacer').addEventListener('click', (e) => {
+    const goto = e.target.closest('[data-goto]');
+    if (goto) {
+      if (inFileMaker()) runScript({ mode: 'goToRecord', bill_id: goto.dataset.goto });
+      else toast('Go to Record only works inside FileMaker.', true);
+      return;
+    }
     const row = e.target.closest('.row');
     if (row) selectBill(row.dataset.id);
   });
 
-  document.querySelectorAll('.view-btn').forEach((b) => {
-    b.addEventListener('click', () => setView(b.dataset.view));
+  $('btnIgnoreAll').addEventListener('click', () => askBulk('IgnoreAll'));
+  $('btnDisconnectAll').addEventListener('click', () => askBulk('DisconnectAll'));
+  $('btnIgnoreDisconnectedAll').addEventListener('click', () => askBulk('IgnoreDisconnectedAll'));
+  $('btnInactiveAll').addEventListener('click', () => askBulk('InactiveAll'));
+  $('bulkNo').addEventListener('click', () => {
+    bulkConfirm = '';
+    updateBulkControls();
   });
+  $('bulkYes').addEventListener('click', runBulk);
 
   $('detail').addEventListener('click', (e) => {
-    const nav = e.target.closest('[data-nav]');
-    if (nav) {
-      moveSelection(parseInt(nav.dataset.nav, 10));
-      return;
-    }
     const bill = visibleBills.find((b) => b.bill_id === selectedId);
     if (!bill) return;
     if (e.target.closest('[data-explain]')) {
@@ -938,7 +1194,7 @@ if ($('stateSelect').value !== currentState) currentState = '';
 updateRefreshButton();
 applyFilters();
 try {
-  if (localStorage.getItem(VIEW_STORAGE_KEY) === 'review') setView('review');
+  localStorage.removeItem('legisact.billSelection.view'); // Quick review was removed
 } catch (e) { /* storage is optional here */ }
 
 if (inFileMaker() && currentState) {

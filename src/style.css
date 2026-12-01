@@ -62,19 +62,19 @@ button:disabled { cursor: default; }
 
 .tabs-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: -1px; }
 .tabs { display: flex; gap: 2px; }
-.view-switch { display: flex; margin-bottom: 5px; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: var(--bg); }
-.view-btn { height: 26px; padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); background: transparent; }
-.view-btn + .view-btn { border-left: 1px solid var(--line); }
-.view-btn.is-active { background: var(--primary); color: #fff; }
 .tab { padding: 6px 12px; border: 1px solid transparent; border-bottom: 2px solid transparent; font-size: 13px; font-weight: 600; color: var(--muted); background: transparent; }
 .tab span { font-weight: 400; margin-left: 2px; }
 .tab:hover { color: var(--ink); }
 .tab.is-active { color: var(--primary); border-bottom-color: var(--primary); }
+/* Inactive is rarely used: twice the usual space before it (a tab's 12px + 12px padding plus the 2px gap). */
+.tab-spaced { margin-left: 26px; }
 
 /* ─── Split view ──────────────────────────────────────────────────── */
 .split { flex: 1; min-height: 0; display: flex; }
 .list-pane { flex: 0 0 42%; min-width: 320px; max-width: 560px; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
-.list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); flex-shrink: 0; }
+.list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); flex-shrink: 0; }
+.bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.bulk-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--ink); font-weight: 600; }
 .sort { display: flex; align-items: center; gap: 6px; }
 .list-scroll { flex: 1; min-height: 0; position: relative; overflow-y: auto; overflow-x: hidden; }
 .list-spacer { position: relative; width: 100%; }
@@ -87,13 +87,17 @@ button:disabled { cursor: default; }
 .row-score { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .row-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; font-size: 12.5px; line-height: 1.3; }
 .row-meta { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.has-goto .row-meta { padding-right: 88px; }
+.row-goto { position: absolute; right: 6px; bottom: 5px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--primary); font-size: 11px; font-weight: 400; line-height: 13px; cursor: pointer; }
+.row-goto:hover { background: var(--primary-tint); border-color: var(--primary); }
 .group { position: absolute; left: 0; right: 0; padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 700; color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; background: #eceff2; color: var(--muted); }
 .badge-support { background: #dcf3e3; color: #17643a; }
 .badge-oppose { background: #fbe3e1; color: #9d2a22; }
 .badge-watch { background: #fdf0d3; color: #80590a; }
-.badge-following { background: var(--primary-tint); color: var(--primary-dark); }
+.badge-connected { background: var(--primary-tint); color: var(--primary-dark); }
+.badge-disconnected { background: #eceff2; color: var(--ink); border: 1px dashed var(--muted); padding: 0 5px; }
 .badge-saving { background: var(--primary); color: #fff; }
 
 /* ─── Detail ──────────────────────────────────────────────────────── */
@@ -111,15 +115,10 @@ button:disabled { cursor: default; }
 .decision { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .decision-buttons { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .decision-note { margin-top: 6px; font-size: 12px; color: var(--muted); }
-.decision-secondary { margin-left: 10px; }
+.decision-gap { width: 4px; }
 .decision-explain { margin-top: 8px; }
 
 /* ─── Quick review ────────────────────────────────────────────────── */
-.split.is-review .list-pane { display: none; }
-.split.is-review .detail-pane { padding-top: 12px; }
-.split.is-review .detail-pane > * { max-width: 760px; margin-left: auto; margin-right: auto; }
-.review-bar { display: flex; align-items: center; gap: 6px; padding-bottom: 10px; margin-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
-.review-progress { margin-right: auto; }
 
 .empty { padding: 40px 20px; text-align: center; color: var(--muted); }
 

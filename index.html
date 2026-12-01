@@ -32,6 +32,7 @@
         </label>
         <span id="billCount" class="bill-count"></span>
         <button id="btnRefresh" class="btn btn-on-dark" type="button">Refresh</button>
+        <button id="btnMonitoredBills" class="btn btn-on-dark" type="button">Monitored Bills</button>
       </header>
 
       <section class="filters" aria-label="Filters">
@@ -74,14 +75,13 @@
 
         <div class="tabs-row">
         <div class="tabs" role="tablist" aria-label="Review status">
-          <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="review">Needs review <span id="countReview">0</span></button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="following">Following <span id="countFollowing">0</span></button>
-          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="ignored">Ignored <span id="countIgnored">0</span></button>
           <button class="tab" type="button" role="tab" aria-selected="false" data-tab="all">All bills <span id="countAll">0</span></button>
-        </div>
-        <div class="view-switch" role="group" aria-label="View">
-          <button class="view-btn is-active" type="button" data-view="split" aria-pressed="true">List and detail</button>
-          <button class="view-btn" type="button" data-view="review" aria-pressed="false">Quick review</button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="following">Following <span id="countFollowing">0</span></button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="connected">Connected <span id="countConnected">0</span></button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="disconnected">Disconnected <span id="countDisconnected">0</span></button>
+          <button class="tab" type="button" role="tab" aria-selected="false" data-tab="ignored">Ignored <span id="countIgnored">0</span></button>
+          <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="review">Needs review <span id="countReview">0</span></button>
+          <button class="tab tab-spaced" type="button" role="tab" aria-selected="false" data-tab="inactive">Inactive <span id="countInactive">0</span></button>
         </div>
         </div>
       </section>
@@ -89,7 +89,18 @@
       <main id="mainSplit" class="split">
         <section class="list-pane" aria-label="Bills">
           <div class="list-head">
-            <span id="listCount">0 bills</span>
+            <div class="bulk">
+              <span id="listCount">0 bills</span>
+              <button id="btnIgnoreAll" class="btn btn-quiet btn-small" type="button" hidden>Ignore all</button>
+              <button id="btnDisconnectAll" class="btn btn-quiet btn-small" type="button" hidden>Move all to Disconnected</button>
+              <button id="btnIgnoreDisconnectedAll" class="btn btn-quiet btn-small" type="button" hidden>Move all to Ignored</button>
+              <button id="btnInactiveAll" class="btn btn-quiet btn-small" type="button" hidden>Move all to Inactive</button>
+              <span id="bulkConfirm" class="bulk-confirm" hidden>
+                <span id="bulkConfirmText"></span>
+                <button id="bulkYes" class="btn btn-primary btn-small" type="button">Yes</button>
+                <button id="bulkNo" class="btn btn-quiet btn-small" type="button">Cancel</button>
+              </span>
+            </div>
             <div class="sort">
               <label for="sortSelect">Sort</label>
               <select id="sortSelect" class="input input-small">
