@@ -756,7 +756,35 @@ window.billBulkResult = function (data) {
   applyFilters({ keepScroll: true });
 };
 
-// ─── ChatGPT explanation popup ───────────────────────────────────────────────
+// ─── Explain with ChatGPT ────────────────────────────────────────────────────
+
+function stateName() {
+  const select = $('stateSelect');
+  const option = select.options[select.selectedIndex];
+  return option && option.value ? option.textContent.trim() : currentState;
+}
+
+function chatGptPrompt(bill) {
+  const title = (clean(bill.title) || clean(bill.summary)).trim().replace(/\.+$/, '');
+  const shortTitle = title.length > 400 ? `${title.slice(0, 400)}…` : title;
+  const year = /^\d{4}/.test(clean(bill.intro_date)) ? clean(bill.intro_date).slice(0, 4) : '';
+  const parts = [
+    `Explain ${stateName()} ${billLabel(bill)}${year ? ` (introduced ${year})` : ''}${shortTitle ? `: "${shortTitle}"` : ''}.`,
+    'Summarize what it does, who it affects, and arguments for and against.',
+  ];
+  if (/^https?:\/\//i.test(clean(bill.url))) parts.push(`LegiScan: ${clean(bill.url)}`);
+  return parts.join(' ');
+}
+
+// Opens a new chat in the user's default browser, where they are signed in to ChatGPT.
+// Goes through FileMaker's Open URL (script mode openUrl) so the page doesn't load inside the web viewer.
+function openInChatGPT(bill) {
+  const url = `https://chatgpt.com/?q=${encodeURIComponent(chatGptPrompt(bill))}`;
+  if (inFileMaker()) runScript({ mode: 'openUrl', url });
+  else window.open(url, '_blank');
+}
+
+// ─── ChatGPT explanation popup (no longer opened by the button; kept for reference) ───
 
 function setBackgroundInert(on) {
   document.querySelectorAll('.topbar, .filters, #mainSplit').forEach((el) => { el.inert = on; });
@@ -1143,7 +1171,7 @@ function setupEventListeners() {
     const bill = visibleBills.find((b) => b.bill_id === selectedId);
     if (!bill) return;
     if (e.target.closest('[data-explain]')) {
-      openExplanation(bill);
+      openInChatGPT(bill);
       return;
     }
     const btn = e.target.closest('[data-action]');
