@@ -770,7 +770,7 @@ function chatGptPrompt(bill) {
   const year = /^\d{4}/.test(clean(bill.intro_date)) ? clean(bill.intro_date).slice(0, 4) : '';
   const parts = [
     `Explain ${stateName()} ${billLabel(bill)}${year ? ` (introduced ${year})` : ''}${shortTitle ? `: "${shortTitle}"` : ''}.`,
-    'Summarize what it does, who it affects, and arguments for and against.',
+    'Summarize what it does, who it affects, and arguments for and against. Also include the legislative journey, including the changes created by adopted amendments; a concise summary; a one-sentence summary for publication to the public; and some options for a short title with "- 2026" at the end.',
   ];
   if (/^https?:\/\//i.test(clean(bill.url))) parts.push(`LegiScan: ${clean(bill.url)}`);
   return parts.join(' ');
